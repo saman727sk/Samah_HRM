@@ -23,7 +23,7 @@ import { addDays, addMonths, diffDays, isYmd, localTime } from '../lib/dates.js'
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors.js';
 import { assertInTenant, isHr, isManager, isSystem, reportIds, requireHr } from './access.js';
 import { isEnabled, requireModule } from './features.js';
-import { hrUserIds, notify } from './notifications.js';
+import { hrUserIds, notify, userOfEmployee } from './notifications.js';
 
 export const DOC_TYPES = {
   cnic: 'CNIC / national ID', passport: 'Passport', visa: 'Visa', work_permit: 'Work permit',
@@ -122,16 +122,22 @@ export async function listDocuments(ctx, { scope, employeeId = null, status = 'a
   const today = tenantToday(ctx);
   const params = [ctx.tenant.id, ids];
   let where = `c.tenant_id = $1 and ($2::uuid[] is null or c.employee_id = any($2))`;
+  if (!isHr(ctx) && !isSystem(ctx)) {
+    params.push(ctx.actor?.employeeId ?? null);
+    where += ` and (c.review_status is null or c.employee_id = $${params.length})`;
+  }
   // Former employees' papers no longer matter unless someone looks them up by name.
   if (!employeeId) where += ` and e.status = 'active'`;
   if (employeeId) { params.push(employeeId); where += ` and c.employee_id = $${params.length}`; }
   if (type) {
-    if (!DOC_TYPES[type]) throw badRequest('compliance_invalid', 'Unknown document type.');
+    if (!Object.hasOwn(DOC_TYPES, type)) throw badRequest('compliance_invalid', 'Unknown document type.');
     params.push(type); where += ` and c.doc_type = $${params.length}`;
   }
+  if (status === 'review') where += " and c.review_status = 'submitted'";
   const { rows } = await ctx.db.query(
     `${DOC_SELECT} where ${where}
-      order by (c.expires_on is null), c.expires_on, e.full_name limit 2000`, params).catch((err) => {
+      order by (c.review_status in ('requested', 'submitted', 'changes_requested')) desc nulls last,
+        (c.expires_on is null), c.expires_on, e.full_name limit 2000`, params).catch((err) => {
     if (err.code === '22P02') throw badRequest('compliance_invalid', 'Unknown employee.');
     throw err;
   });
@@ -139,7 +145,8 @@ export async function listDocuments(ctx, { scope, employeeId = null, status = 'a
   const all = rows.map(withDocStatus(today)).map((d) => ({ ...d, files: files.get(d.id) ?? [] }));
   const counts = { expired: 0, expiring: 0, valid: 0, total: all.length };
   for (const d of all) counts[d.status] += 1;
-  const shown = status === 'all' ? all : status === 'attention' ? all.filter((d) => d.status !== 'valid')
+  const shown = status === 'all' || status === 'review' ? all
+    : status === 'attention' ? all.filter((d) => d.status !== 'valid' || ['requested', 'submitted', 'changes_requested'].includes(d.review_status))
     : all.filter((d) => d.status === status);
   return { today, documents: shown, counts, types: DOC_TYPES };
 }
@@ -157,7 +164,7 @@ function validateDocument(input, before = null) {
   };
   const errors = [];
   if (!v.employee_id) errors.push('Choose the employee.');
-  if (!DOC_TYPES[v.doc_type]) errors.push('Choose the type of document.');
+  if (typeof v.doc_type !== 'string' || !Object.hasOwn(DOC_TYPES, v.doc_type)) errors.push('Choose the type of document.');
   if (v.doc_type === 'other' && !v.title) errors.push('Give the document a name.');
   if (v.title && v.title.length > 120) errors.push('Keep the name under 120 characters.');
   if (v.doc_number && v.doc_number.length > 100) errors.push('Keep the document number under 100 characters.');
@@ -177,17 +184,35 @@ async function loadDocument(ctx, id) {
   return d;
 }
 
+async function insertDocument(ctx, db, v, status = null) {
+  const row = await db.one(
+    `insert into compliance_documents (tenant_id, employee_id, doc_type, title, doc_number, issued_on, expires_on, notes, created_by, review_status)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning *`,
+    [ctx.tenant.id, v.employee_id, v.doc_type, v.title, v.doc_number, v.issued_on, v.expires_on, v.notes, ctx.actor?.userId ?? null, status]);
+  await audit(db, ctx, { action: 'compliance.document_added', entityType: 'compliance_document', entityId: row.id, newValue: row });
+  return row;
+}
+
 export async function createDocument(ctx, input = {}) {
   await requireModule(ctx, MODULE);
   requireHr(ctx);
   const v = validateDocument(input);
   await assertInTenant(ctx, 'employees', v.employee_id, 'employee');
+  return ctx.db.tx((db) => insertDocument(ctx, db, v));
+}
+
+export async function requestDocument(ctx, input = {}) {
+  await requireModule(ctx, MODULE);
+  requireHr(ctx);
+  const v = validateDocument(input);
   return ctx.db.tx(async (db) => {
-    const row = await db.one(
-      `insert into compliance_documents (tenant_id, employee_id, doc_type, title, doc_number, issued_on, expires_on, notes, created_by)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning *`,
-      [ctx.tenant.id, v.employee_id, v.doc_type, v.title, v.doc_number, v.issued_on, v.expires_on, v.notes, ctx.actor?.userId ?? null]);
-    await audit(db, ctx, { action: 'compliance.document_added', entityType: 'compliance_document', entityId: row.id, newValue: row });
+    const employee = await db.one(
+      `select e.user_id from employees e join users u on u.id = e.user_id and u.tenant_id = e.tenant_id
+       where e.tenant_id = $1 and e.id = $2 and e.status = 'active' and u.is_active`,
+      [ctx.tenant.id, v.employee_id]).catch(catchUuid);
+    if (!employee) throw badRequest('document_invalid', 'Choose an active employee with an active login.');
+    const row = await insertDocument(ctx, db, v, 'requested');
+    await notify({ ...ctx, db }, { userIds: [employee.user_id], event: 'document_requested' });
     return row;
   });
 }
@@ -197,6 +222,9 @@ export async function updateDocument(ctx, id, input = {}) {
   requireHr(ctx);
   const before = await loadDocument(ctx, id);
   const v = validateDocument(input, before);
+  if (before.review_status && (v.employee_id !== before.employee_id || v.doc_type !== before.doc_type)) {
+    throw badRequest('document_invalid', 'The employee and document type are fixed for this submission.');
+  }
   await assertInTenant(ctx, 'employees', v.employee_id, 'employee');
   return ctx.db.tx(async (db) => {
     const row = await db.one(
@@ -252,36 +280,106 @@ async function filesOf(ctx, documentIds) {
 export async function addDocumentFile(ctx, documentId, { fileName, dataUrl } = {}) {
   await requireModule(ctx, MODULE);
   requireHr(ctx);
-  const doc = await loadDocument(ctx, documentId);
+  const file = parseDocumentFile({ fileName, dataUrl });
+  return ctx.db.tx(async (db) => {
+    const doc = await lockDocument(ctx, db, documentId);
+    if (doc.review_status) throw conflict('document_in_review', 'Use the document submission workflow to replace this file.');
+    const { n } = await db.one('select count(*)::int as n from compliance_document_files where tenant_id = $1 and document_id = $2', [ctx.tenant.id, documentId]);
+    if (n >= MAX_FILES_PER_DOCUMENT) throw conflict('too_many_files', `A document can have at most ${MAX_FILES_PER_DOCUMENT} files. Remove one first.`);
+    return storeDocumentFile(ctx, db, doc, file);
+  });
+}
+
+async function lockDocument(ctx, db, id) {
+  const doc = await db.one('select * from compliance_documents where tenant_id = $1 and id = $2 for update', [ctx.tenant.id, id]).catch(catchUuid);
+  if (!doc) throw notFound('Document');
+  return doc;
+}
+
+function parseDocumentFile({ fileName, dataUrl }) {
   const name = String(fileName ?? '').replace(/[\\/\r\n"]/g, '_').trim().slice(0, 200);
   const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
-  const type = FILE_TYPES[ext];
+  const type = Object.hasOwn(FILE_TYPES, ext) ? FILE_TYPES[ext] : null;
   if (!name || !type) throw badRequest('file_invalid', `Upload a PDF or a picture (${FILE_EXTENSIONS.map((e) => e.toUpperCase()).join(', ')}).`);
   const buf = Buffer.from(typeof dataUrl === 'string' ? dataUrl.replace(/^data:[^,]*;base64,/, '') : '', 'base64');
   if (!buf.length) throw badRequest('file_invalid', 'The file is empty.');
   if (buf.length > MAX_FILE_BYTES) throw badRequest('file_too_big', 'Files must be 10 MB or smaller.');
   if (!type[1](buf)) throw badRequest('file_invalid', `This doesn't look like a real .${ext} file.`);
-  const { n } = await ctx.db.one('select count(*)::int as n from compliance_document_files where tenant_id = $1 and document_id = $2', [ctx.tenant.id, documentId]);
-  if (n >= MAX_FILES_PER_DOCUMENT) throw conflict('too_many_files', `A document can have at most ${MAX_FILES_PER_DOCUMENT} files. Remove one first.`);
+  return { name, mime: type[0], buf };
+}
+
+async function storeDocumentFile(ctx, db, doc, { name, mime, buf }) {
+  const documentId = doc.id;
   const chunks = Math.ceil(buf.length / CHUNK_BYTES);
+  const file = await db.one(
+    `insert into compliance_document_files (tenant_id, document_id, file_name, mime, size_bytes, chunk_count, uploaded_by)
+     values ($1, $2, $3, $4, $5, $6, $7) returning id, document_id, file_name, mime, size_bytes, created_at`,
+    [ctx.tenant.id, documentId, name, mime, buf.length, chunks, ctx.actor?.userId ?? null]);
+  for (let i = 0; i < chunks; i += 1) {
+    await db.query('insert into compliance_document_file_chunks (tenant_id, file_id, seq, data) values ($1, $2, $3, $4)',
+      [ctx.tenant.id, file.id, i, buf.subarray(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES).toString('base64')]);
+  }
+  await audit(db, ctx, { action: 'compliance.document_file_added', entityType: 'compliance_document', entityId: documentId,
+    meta: { fileId: file.id, fileName: name, sizeBytes: buf.length, employeeId: doc.employee_id } });
+  return file;
+}
+
+export async function submitDocument(ctx, input = {}) {
+  await requireModule(ctx, MODULE);
+  const employeeId = ctx.actor?.employeeId;
+  if (!employeeId) throw forbidden('An employee profile is required to upload a document.');
+  const file = parseDocumentFile(input);
   return ctx.db.tx(async (db) => {
-    const file = await db.one(
-      `insert into compliance_document_files (tenant_id, document_id, file_name, mime, size_bytes, chunk_count, uploaded_by)
-       values ($1, $2, $3, $4, $5, $6, $7) returning id, document_id, file_name, mime, size_bytes, created_at`,
-      [ctx.tenant.id, documentId, name, type[0], buf.length, chunks, ctx.actor?.userId ?? null]);
-    for (let i = 0; i < chunks; i += 1) {
-      await db.query('insert into compliance_document_file_chunks (tenant_id, file_id, seq, data) values ($1, $2, $3, $4)',
-        [ctx.tenant.id, file.id, i, buf.subarray(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES).toString('base64')]);
+    const tx = { ...ctx, db };
+    let doc;
+    if (input.documentId == null) {
+      const v = validateDocument({ ...input, employeeId }, null);
+      doc = await insertDocument(ctx, db, v, 'submitted');
+    } else {
+      doc = await lockDocument(ctx, db, input.documentId);
+      if (doc.employee_id !== employeeId) throw notFound('Document');
+      if (!['requested', 'changes_requested'].includes(doc.review_status)) {
+        throw conflict('document_unavailable', 'This document is not awaiting an upload.');
+      }
+      await db.query('delete from compliance_document_files where tenant_id = $1 and document_id = $2', [ctx.tenant.id, doc.id]);
+      doc = await db.one(`update compliance_documents
+        set review_status = 'submitted', review_note = null, reviewed_at = null, reviewed_by = null, updated_at = now()
+        where tenant_id = $1 and id = $2 returning *`, [ctx.tenant.id, doc.id]);
     }
-    await audit(db, ctx, { action: 'compliance.document_file_added', entityType: 'compliance_document', entityId: documentId,
-      meta: { fileId: file.id, fileName: name, sizeBytes: buf.length, employeeId: doc.employee_id } });
-    return file;
+    await storeDocumentFile(ctx, db, doc, file);
+    await notify(tx, { userIds: await hrUserIds(tx), event: 'document_submitted' });
+    return doc;
+  });
+}
+
+export async function reviewDocument(ctx, id, { decision, note, fileId } = {}) {
+  await requireModule(ctx, MODULE);
+  requireHr(ctx);
+  if (!['verified', 'changes_requested'].includes(decision)) throw badRequest('document_invalid', 'Choose a review decision.');
+  const comment = optional(note);
+  if (comment?.length > 1000 || (decision === 'changes_requested' && !comment)) {
+    throw badRequest('document_invalid', 'Enter a reason for requesting changes, up to 1000 characters.');
+  }
+  return ctx.db.tx(async (db) => {
+    const doc = await lockDocument(ctx, db, id);
+    const current = await db.one('select id from compliance_document_files where tenant_id = $1 and document_id = $2', [ctx.tenant.id, id]);
+    if (doc.review_status !== 'submitted' || !current || current.id !== fileId) {
+      throw conflict('document_unavailable', 'Refresh the page to review the current submission.');
+    }
+    const row = await db.one(`update compliance_documents
+      set review_status = $3, review_note = $4, reviewed_at = now(), reviewed_by = $5, updated_at = now()
+      where tenant_id = $1 and id = $2 returning *`, [ctx.tenant.id, id, decision, comment, ctx.actor?.userId ?? null]);
+    await audit(db, ctx, { action: 'compliance.document_reviewed', entityType: 'compliance_document', entityId: id,
+      meta: { decision, fileId } });
+    const tx = { ...ctx, db };
+    await notify(tx, { userIds: [await userOfEmployee(tx, doc.employee_id)], event: 'document_reviewed' });
+    return row;
   });
 }
 
 async function loadDocumentFile(ctx, fileId) {
   const f = await ctx.db.one(
-    `select f.*, c.employee_id from compliance_document_files f
+    `select f.*, c.employee_id, c.review_status from compliance_document_files f
        join compliance_documents c on c.id = f.document_id and c.tenant_id = f.tenant_id
       where f.tenant_id = $1 and f.id = $2`, [ctx.tenant.id, fileId]).catch(catchUuid);
   if (!f) throw notFound('File');
@@ -292,6 +390,7 @@ async function loadDocumentFile(ctx, fileId) {
 export async function getDocumentFile(ctx, fileId) {
   await requireModule(ctx, MODULE);
   const f = await loadDocumentFile(ctx, fileId);
+  if (f.review_status && !isHr(ctx) && !isSystem(ctx) && ctx.actor?.employeeId !== f.employee_id) throw notFound('File');
   const ids = await scopeIds(ctx, defaultScope(ctx));
   if (ids && !ids.includes(f.employee_id) && ctx.actor?.employeeId !== f.employee_id) throw notFound('File');
   const { rows } = await ctx.db.query(
@@ -304,6 +403,7 @@ export async function deleteDocumentFile(ctx, fileId) {
   await requireModule(ctx, MODULE);
   requireHr(ctx);
   const f = await loadDocumentFile(ctx, fileId);
+  if (f.review_status) throw conflict('document_in_review', 'Files are managed through the document submission workflow.');
   await ctx.db.tx(async (db) => {
     await db.query('delete from compliance_document_files where tenant_id = $1 and id = $2', [ctx.tenant.id, fileId]);
     await audit(db, ctx, { action: 'compliance.document_file_deleted', entityType: 'compliance_document', entityId: f.document_id,
@@ -848,9 +948,12 @@ export async function summary(ctx, { scope } = {}) {
 
   const docs = await ctx.db.one(
     `select count(*) filter (where c.expires_on < $3)::int as expired,
-            count(*) filter (where c.expires_on between $3 and $4)::int as expiring
+            count(*) filter (where c.expires_on between $3 and $4)::int as expiring,
+            count(*) filter (where c.review_status = 'submitted')::int as pending_review
        from compliance_documents c join employees e on e.id = c.employee_id and e.tenant_id = c.tenant_id
-      where c.tenant_id = $1 and e.status = 'active' and ($2::uuid[] is null or c.employee_id = any($2))`, [ctx.tenant.id, ids, today, warn]);
+      where c.tenant_id = $1 and e.status = 'active' and ($2::uuid[] is null or c.employee_id = any($2))
+        and ($5::boolean or c.review_status is null or c.employee_id = $6)`,
+    [ctx.tenant.id, ids, today, warn, isHr(ctx) || isSystem(ctx), ctx.actor?.employeeId ?? null]);
 
   const pol = await ctx.db.one(
     `select count(distinct p.id)::int as active,
@@ -879,7 +982,8 @@ export async function summary(ctx, { scope } = {}) {
     const policies = (await listPolicies(ctx, { scope: 'me' })).filter((p) => !p.accepted)
       .map((p) => ({ id: p.id, title: p.title, version: p.version, acceptedOlder: p.acceptedOlder, published_at: p.published_at }));
     const { rows: myDocs } = await ctx.db.query(
-      `${DOC_SELECT} where c.tenant_id = $1 and c.employee_id = $2 and c.expires_on <= $3 order by c.expires_on`, [ctx.tenant.id, me, warn]);
+      `${DOC_SELECT} where c.tenant_id = $1 and c.employee_id = $2
+        and (c.expires_on <= $3 or c.review_status in ('requested', 'changes_requested')) order by c.expires_on`, [ctx.tenant.id, me, warn]);
     const myFiles = await filesOf(ctx, myDocs.map((d) => d.id));
     myDocs.forEach((d) => { d.files = myFiles.get(d.id) ?? []; });
     const myMatrix = sc === 'me' ? matrix : await trainingMatrix(ctx, { scope: 'me' });
@@ -888,7 +992,7 @@ export async function summary(ctx, { scope } = {}) {
     mine = { policies, documents: myDocs.map(withDocStatus(today)), trainings };
   }
 
-  const attention = docs.expired + docs.expiring + pol.pending + tr.expired + tr.expiring + tr.missing
+  const attention = docs.expired + docs.expiring + docs.pending_review + pol.pending + tr.expired + tr.expiring + tr.missing
     + (obligations ? obligations.overdue + obligations.due_soon : 0);
   return { scope: sc, today, warnDays: WARN_DAYS, documents: docs, policies: pol, trainings: tr, obligations, attention, mine };
 }

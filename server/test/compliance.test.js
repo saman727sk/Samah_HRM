@@ -111,6 +111,42 @@ describe('compliance', () => {
     await c.deletePolicy(hr, draft.id);
   });
 
+  test('document requests and employee uploads stay private through HR review and resubmission', async () => {
+    const file = { fileName: 'id.pdf', dataUrl: Buffer.from('%PDF-1.4\nscan').toString('base64') };
+    const input = { employeeId: t.emp('E003'), docType: 'cnic', notes: 'Upload both sides in one PDF.' };
+    await assert.rejects(c.requestDocument(ali, input), /Only HR/);
+    const request = await c.requestDocument(hr, input);
+    assert.equal(request.review_status, 'requested');
+    assert.ok((await c.summary(ali, {})).mine.documents.some((d) => d.id === request.id));
+    assert.ok((await listNotifications(ali)).some((n) => n.event === 'document_requested'));
+    await assert.rejects(c.submitDocument(ayesha, { ...file, documentId: request.id }), /not found/i);
+    await assert.rejects(c.submitDocument(ali, { documentId: request.id, fileName: 'fake.pdf' }), /empty/);
+    await c.submitDocument(ali, { ...file, documentId: request.id });
+    const queued = async () => (await c.listDocuments(hr, { status: 'review' })).documents.find((d) => d.id === request.id);
+    const first = (await queued()).files[0].id;
+    assert.ok(await c.getDocumentFile(ali, first));
+    assert.ok(await c.getDocumentFile(hr, first));
+    assert.ok(!(await c.listDocuments(bilal, {})).documents.some((d) => d.id === request.id));
+    await assert.rejects(c.getDocumentFile(bilal, first), /not found/i);
+    await assert.rejects(c.reviewDocument(ali, request.id, { decision: 'verified', fileId: first }), /Only HR/);
+    await assert.rejects(c.submitDocument(ali, { ...file, documentId: request.id }), /not awaiting/);
+    await c.reviewDocument(hr, request.id, { decision: 'changes_requested', note: 'Please include the back.', fileId: first });
+    assert.equal((await c.listDocuments(ali, {})).documents.find((d) => d.id === request.id).review_note, 'Please include the back.');
+    await c.submitDocument(ali, { ...file, documentId: request.id });
+    const next = (await queued()).files[0].id;
+    await assert.rejects(c.getDocumentFile(hr, first), /not found/i);
+    await assert.rejects(c.reviewDocument(hr, request.id, { decision: 'verified', fileId: first }), /Refresh/);
+    assert.equal((await c.reviewDocument(hr, request.id, { decision: 'verified', fileId: next })).review_status, 'verified');
+    assert.ok((await listNotifications(hr)).some((n) => n.event === 'document_submitted'));
+    assert.ok((await listNotifications(ali)).some((n) => n.event === 'document_reviewed'));
+
+    const standalone = await c.submitDocument(ali, { ...file, employeeId: t.emp('E004'), docType: 'contract' });
+    assert.equal(standalone.employee_id, t.emp('E003'));
+    assert.equal(standalone.review_status, 'submitted');
+    await c.deleteDocument(hr, standalone.id);
+    await c.deleteDocument(hr, request.id);
+  });
+
   test('obligations: HR only; completing a monthly one creates the next month', async () => {
     await assert.rejects(c.listObligations(bilal, {}), /Only HR/);
     const o = await c.createObligation(hr, { title: 'EOBI contribution', category: 'eobi', frequency: 'monthly', dueDate: '2026-03-15' });
@@ -199,6 +235,24 @@ describe('compliance', () => {
     assert.equal(denied.statusCode, 403);
     const me = await app.inject({ method: 'GET', url: '/api/me', headers: { authorization: `Bearer ${token}` } });
     assert.ok(me.json().modules.includes('compliance'));
+    const headers = { authorization: `Bearer ${token}` };
+    const hrHeaders = { authorization: `Bearer ${await login(await emailOf('E001'))}` };
+    const request = await app.inject({ method: 'POST', url: '/api/compliance/documents/request', headers: hrHeaders,
+      payload: { employeeId: t.emp('E003'), docType: 'passport' } });
+    assert.equal(request.statusCode, 201);
+    const documentId = request.json().id;
+    const upload = await app.inject({ method: 'POST', url: '/api/compliance/documents/submit', headers,
+      payload: { documentId, fileName: 'passport.pdf', dataUrl: Buffer.from('%PDF-1.4').toString('base64') } });
+    assert.equal(upload.statusCode, 201);
+    const queue = await app.inject({ method: 'GET', url: '/api/compliance/documents?status=review', headers: hrHeaders });
+    const [{ files: [{ id: fileId }] }] = queue.json().documents;
+    const file = await app.inject({ method: 'GET', url: `/api/compliance/files/${fileId}`, headers: hrHeaders });
+    assert.equal(file.statusCode, 200);
+    assert.equal(file.body, '%PDF-1.4');
+    const reviewed = await app.inject({ method: 'POST', url: `/api/compliance/documents/${documentId}/review`, headers: hrHeaders,
+      payload: { decision: 'verified', fileId } });
+    assert.equal(reviewed.statusCode, 200);
+    assert.equal(reviewed.json().review_status, 'verified');
     await app.close();
 
     const fresh = await t.db.one(`insert into employees (tenant_id, employee_code, full_name, email, status, joining_date)

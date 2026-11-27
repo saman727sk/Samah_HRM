@@ -14,9 +14,13 @@ function ComplianceCard() {
   const { data } = useLoad(() => get('/compliance/summary?scope=company'), []);
   if (!data) return null;
   return (
-    <Card title={t('nav.compliance', 'Compliance')} actions={<a className="btn sm" href="#/compliance">{t('ui.open', 'Open')}</a>}>
+    <Card title={t('nav.compliance', 'Compliance')} actions={<div className="row">
+      <a className="btn sm" href="#/compliance?tab=documents&status=review">Review documents</a>
+      <a className="btn sm" href="#/compliance">{t('ui.open', 'Open')}</a>
+    </div>}>
       <div className="grid stats">
         <Stat icon="alert" label="Documents expired" value={data.documents.expired} sub={`${data.documents.expiring} expiring in ${data.warnDays} days`} />
+        <Stat icon="file" label="Documents pending review" value={data.documents.pending_review} />
         <Stat icon="file" label="Policy acceptances missing" value={data.policies.pending} sub={`${data.policies.people_pending} people`} />
         <Stat icon="check" label="Trainings missing / expired" value={data.trainings.missing + data.trainings.expired} sub={`${data.trainings.expiring} expiring soon`} />
         <Stat icon="calendar" label="Deadlines overdue" value={data.obligations.overdue} sub={`${data.obligations.due_soon} due in 14 days`} />

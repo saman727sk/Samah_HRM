@@ -69,7 +69,7 @@ export function AppProvider({ children }) {
   // Ask the API how to sign in. Firebase mode: the Firebase user drives the session.
   useEffect(() => {
     let unsubscribe = () => {};
-    get('/auth/config').catch(() => ({ provider: 'password' })).then(({ provider: p, signupEnabled: s }) => {
+    get('/auth/config').catch(() => ({ provider: firebaseAuth ? 'firebase' : 'password' })).then(({ provider: p, signupEnabled: s }) => {
       setProvider(p);
       setSignupEnabled(!!s);
       if (p === 'firebase' && firebaseAuth) {

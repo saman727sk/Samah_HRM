@@ -10,6 +10,10 @@ export default async function complianceRoutes(app) {
 
   app.get('/documents', async (req) => c.listDocuments(req.ctx, req.query));
   app.post('/documents', async (req, reply) => reply.status(201).send(await c.createDocument(req.ctx, req.body ?? {})));
+  app.post('/documents/request', async (req, reply) => reply.status(201).send(await c.requestDocument(req.ctx, req.body ?? {})));
+  app.post('/documents/submit', { bodyLimit: UPLOAD_LIMIT }, async (req, reply) =>
+    reply.status(201).send(await c.submitDocument(req.ctx, req.body ?? {})));
+  app.post('/documents/:id/review', async (req) => c.reviewDocument(req.ctx, req.params.id, req.body ?? {}));
   app.patch('/documents/:id', async (req) => c.updateDocument(req.ctx, req.params.id, req.body ?? {}));
   app.delete('/documents/:id', async (req, reply) => { await c.deleteDocument(req.ctx, req.params.id); return reply.status(204).send(); });
   app.post('/documents/:id/files', { bodyLimit: UPLOAD_LIMIT }, async (req, reply) =>

@@ -106,7 +106,7 @@ export default function Compliance({ query = {} }) {
       <PageHead title="Compliance" subtitle={subtitle} />
       <Tabs tabs={tabs} value={tab} onChange={go} />
       {tab === 'overview' && <Overview go={go} />}
-      {tab === 'documents' && <Documents />}
+      {tab === 'documents' && <Documents key={`${query.scope ?? ''}:${query.status ?? ''}`} initialScope={query.scope} initialStatus={query.status} />}
       {tab === 'policies' && <Policies openId={query.policy} />}
       {tab === 'trainings' && <Trainings />}
       {tab === 'deadlines' && isHr && <Deadlines />}
@@ -149,11 +149,10 @@ function Overview({ go }) {
 }
 
 /** What I have to do: policies to accept, my documents and trainings that need attention. */
-export function MyCompliance({ mine, compact = false }) {
+export function MyCompliance({ mine }) {
   const todo = mine.policies.length + mine.documents.length + mine.trainings.length;
-  if (compact && todo === 0) return null;
   return (
-    <Card title={compact ? 'Compliance: your to-do' : 'My compliance'} actions={compact && <a className="btn sm" href="#/compliance">Open</a>}>
+    <Card title="My compliance" actions={<a className="btn sm" href="#/compliance?tab=documents&scope=me">My documents</a>}>
       {todo === 0 ? <Alert kind="good">You're all set: no policies to accept and nothing expiring.</Alert> : (
         <div className="stack">
           {mine.policies.length > 0 && (
@@ -171,9 +170,11 @@ export function MyCompliance({ mine, compact = false }) {
               <h3 className="small muted" style={{ margin: '0 0 6px' }}>My documents</h3>
               <table className="table"><tbody>{mine.documents.map((d) => (
                 <tr key={d.id}><td>{d.label}{d.doc_number ? <span className="small muted"> · {d.doc_number}</span> : null}</td>
-                  <td>{date(d.expires_on)}</td><td>{d.files?.length ? <DocFiles doc={d} /> : null}</td><td className="num"><ComplianceBadge status={d.status} days={d.days_left} /></td></tr>
+                  <td>{date(d.expires_on)}</td><td>{d.files?.length ? <DocFiles doc={d} /> : null}</td>
+                  <td className="num">{awaitingUpload(d)
+                    ? <a className="btn sm primary" href="#/compliance?tab=documents&scope=me">{REVIEW_LABELS[d.review_status][1]}</a>
+                    : <ComplianceBadge status={d.status} days={d.days_left} />}</td></tr>
               ))}</tbody></table>
-              <p className="small muted" style={{ margin: '6px 0 0' }}>Renew these and give the new copy to HR.</p>
             </div>
           )}
           {mine.trainings.length > 0 && (
@@ -193,15 +194,25 @@ export function MyCompliance({ mine, compact = false }) {
 
 /* -------------------------------------------------------------- documents */
 
-function Documents() {
-  const { isHr, isManager, toast } = useApp();
+const REVIEW_LABELS = {
+  requested: ['warn', 'Upload requested'],
+  submitted: ['warn', 'Pending review'],
+  verified: ['good', 'Verified'],
+  changes_requested: ['bad', 'Changes requested'],
+};
+const awaitingUpload = (doc) => ['requested', 'changes_requested'].includes(doc.review_status);
+
+function Documents({ initialScope, initialStatus }) {
+  const { isHr, isManager, session, toast } = useApp();
   const confirm = useConfirm();
-  const [status, setStatus] = useState('all');
+  const [status, setStatus] = useState(isHr && initialStatus === 'review' ? 'review' : 'all');
   const [type, setType] = useState('');
   const [q, setQ] = useState('');
-  const [editing, setEditing] = useState(null); // {} = new, row = edit
-  const { data, error, loading, reload } = useLoad(() => get(`/compliance/documents${qs({ status, type: type || undefined })}`), [status, type]);
-  const team = isHr || isManager;
+  const [editing, setEditing] = useState(null);
+  const [reviewing, setReviewing] = useState(null);
+  const [scope, setScope] = useState(initialScope === 'me' ? 'me' : '');
+  const { data, error, loading, reload } = useLoad(() => get(`/compliance/documents${qs({ status, type: type || undefined, scope: scope || undefined })}`), [status, type, scope]);
+  const team = scope !== 'me' && (isHr || isManager);
   const rows = (data?.documents ?? []).filter((d) => !q || `${d.employee_name} ${d.employee_code} ${d.label} ${d.doc_number ?? ''}`.toLowerCase().includes(q.toLowerCase()));
   const remove = async (d) => {
     if (!(await confirm({ title: `Delete ${d.label} of ${d.employee_name}?`, message: 'The record is removed for good.', confirmLabel: 'Delete', danger: true }))) return;
@@ -210,7 +221,7 @@ function Documents() {
   const c = data?.counts;
   return (
     <div className="stack lg">
-      {c && team && (
+      {c && team && status !== 'review' && (
         <div className="grid stats">
           <Stat icon="alert" label="Expired" value={c.expired} />
           <Stat icon="clock" label="Expiring in 30 days" value={c.expiring} />
@@ -220,11 +231,14 @@ function Documents() {
       )}
       <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
         <div className="tabs" role="tablist">
-          {[['all', 'All'], ['attention', 'Needs attention'], ['expired', 'Expired'], ['expiring', 'Expiring'], ['valid', 'Valid']].map(([v, l]) => (
+          {[['all', 'All'], ['attention', 'Needs attention'], ['expired', 'Expired'], ['expiring', 'Expiring'], ['valid', 'Valid'], ...(isHr && team ? [['review', 'Pending review']] : [])].map(([v, l]) => (
             <button key={v} role="tab" className="tab" aria-selected={status === v} onClick={() => setStatus(v)}>{l}</button>
           ))}
         </div>
         <div className="row" style={{ flexWrap: 'wrap' }}>
+          {(isHr || isManager) && session.employee && <Input as="select" aria-label="Whose documents" value={scope} onChange={(e) => { setScope(e.target.value); setQ(''); setStatus('all'); }}>
+            <option value="">{isHr ? 'Company documents' : 'Team documents'}</option><option value="me">My documents</option>
+          </Input>}
           {team && <div style={{ minWidth: 200 }}><Input placeholder="Search name or number" aria-label="Search documents" value={q} onChange={(e) => setQ(e.target.value)} /></div>}
           <div style={{ minWidth: 180 }}>
             <Input as="select" aria-label="Document type" value={type} onChange={(e) => setType(e.target.value)}>
@@ -232,39 +246,58 @@ function Documents() {
               {Object.entries(data?.types ?? {}).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
             </Input>
           </div>
-          {isHr && <Button kind="primary" icon="plus" onClick={() => setEditing({})}>Add document</Button>}
+          {isHr && team && <Button onClick={() => setEditing({ mode: 'add' })}>Add document</Button>}
+          {isHr && team && <Button kind="primary" onClick={() => setEditing({ mode: 'request' })}>Request document</Button>}
+          {session.employee && (!isHr || !team) && <Button kind="primary" disabled={!data} onClick={() => setEditing({ mode: 'upload' })}>Upload document</Button>}
         </div>
       </div>
       <Card className="flush">
-        {loading && !data ? <Loading /> : error ? <ErrorBox error={error} /> : rows.length === 0
-          ? <Empty>{isHr ? 'No documents here. Use "Add document" to record CNICs, passports, visas, contracts and their expiry dates.' : 'No documents recorded. HR adds them.'}</Empty>
+        {loading ? <Loading /> : error ? <ErrorBox error={error} /> : rows.length === 0
+          ? <Empty>{status === 'review' ? 'No documents are pending review.' : 'No documents match this view.'}</Empty>
           : (
             <div className="table-wrap"><table className="table">
-              <thead><tr>{team && <th>Person</th>}<th>Document</th><th>Number</th><th>Issued</th><th>Expires</th><th>Status</th><th>Scan</th>{isHr && <th />}</tr></thead>
+              <thead><tr>{team && <th>Person</th>}<th>Document</th><th>Number</th><th>Issued</th><th>Expires</th><th>Expiry status</th><th>Review</th><th>Scan</th>{isHr && <th />}</tr></thead>
               <tbody>{rows.map((d) => (
                 <tr key={d.id}>
                   {team && <td>{d.employee_name}<div className="small muted">{d.department ?? d.employee_code}</div></td>}
-                  <td>{d.label}{d.notes && <div className="small muted">{d.notes}</div>}</td>
+                  <td>{d.label}{d.title && d.doc_type !== 'other' && <div className="small">{d.title}</div>}{d.notes && <div className="small muted">{d.notes}</div>}</td>
                   <td>{d.doc_number ?? '—'}</td>
                   <td className="nowrap">{date(d.issued_on)}</td>
                   <td className="nowrap">{d.expires_on ? date(d.expires_on) : <span className="muted">No expiry</span>}</td>
-                  <td><ComplianceBadge status={d.status} days={d.days_left} /></td>
-                  <td><DocFiles doc={d} canEdit={isHr} onChanged={reload} /></td>
+                  <td>{(!d.review_status || d.expires_on) && <ComplianceBadge status={d.status} days={d.days_left} />}</td>
+                  <td>{REVIEW_LABELS[d.review_status] && <span className={`badge ${REVIEW_LABELS[d.review_status][0]}`}>{REVIEW_LABELS[d.review_status][1]}</span>}
+                    {d.review_note && <div className="small">{d.review_note}</div>}
+                    {isHr && d.review_status === 'submitted' && <div><Button size="sm" onClick={() => setReviewing(d)}>Review</Button></div>}
+                  </td>
+                  <td><DocFiles doc={d} canEdit={isHr && !d.review_status} onChanged={reload} />
+                    {d.employee_id === session.employee?.id && awaitingUpload(d) &&
+                      <Button size="sm" onClick={() => setEditing({ mode: 'upload', doc: d })}>{d.review_status === 'requested' ? 'Upload' : 'Replace file'}</Button>}
+                  </td>
                   {isHr && <td className="num nowrap">
-                    <button className="icon-btn" aria-label="Edit" title="Edit" onClick={() => setEditing(d)}><Icon name="edit" /></button>
+                    <button className="icon-btn" aria-label="Edit" title="Edit" onClick={() => setEditing({ mode: 'edit', doc: d })}><Icon name="edit" /></button>
                     <button className="icon-btn" aria-label="Delete" title="Delete" onClick={() => remove(d)}><Icon name="trash" /></button></td>}
                 </tr>
               ))}</tbody>
             </table></div>
           )}
       </Card>
-      {editing && <DocumentDialog doc={editing.id ? editing : null} types={data?.types ?? {}} onClose={() => setEditing(null)} onDone={() => { setEditing(null); reload(); }} />}
+      {editing && <DocumentDialog {...editing} types={data?.types ?? {}} onClose={() => setEditing(null)} onDone={() => {
+        if (editing.mode === 'upload') {
+          setScope('me'); setStatus('all'); setType(''); setQ('');
+        }
+        setEditing(null); reload();
+      }} />}
+      {reviewing && <ReviewDocumentDialog doc={reviewing} onClose={() => setReviewing(null)} onDone={() => { setReviewing(null); reload(); }} />}
     </div>
   );
 }
 
-function DocumentDialog({ doc, types, onClose, onDone }) {
+function DocumentDialog({ mode, doc, types, onClose, onDone }) {
   const { toast } = useApp();
+  const upload = mode === 'upload';
+  const request = mode === 'request';
+  const replacement = upload && !!doc;
+  const fixed = !!doc?.review_status;
   const { data: people } = useLoad(() => get('/compliance/people'), []);
   const [f, setF] = useState(doc
     ? { employeeId: doc.employee_id, docType: doc.doc_type, title: doc.title ?? '', docNumber: doc.doc_number ?? '', issuedOn: doc.issued_on ?? '', expiresOn: doc.expires_on ?? '', notes: doc.notes ?? '' }
@@ -273,43 +306,89 @@ function DocumentDialog({ doc, types, onClose, onDone }) {
   const [busy, setBusy] = useState(false);
   const [files, setFiles] = useState([]);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
-  const room = MAX_FILES - (doc?.files?.length ?? 0);
+  const room = upload ? 1 : fixed || request ? 0 : MAX_FILES - (doc?.files?.length ?? 0);
   const save = async () => {
     setBusy(true); setErr(null);
     try {
-      const saved = doc ? await patch(`/compliance/documents/${doc.id}`, f) : await post('/compliance/documents', f);
+      if (upload) {
+        const file = files[0];
+        if (file.size > MAX_FILE_MB * 1048576) throw new Error(`Files must be ${MAX_FILE_MB} MB or smaller.`);
+        await post('/compliance/documents/submit', {
+          ...(replacement ? { documentId: doc.id } : f),
+          fileName: file.name, dataUrl: await readAsDataUrl(file),
+        });
+        toast('Document submitted for HR review.');
+        onDone();
+        return;
+      }
+      const saved = request ? await post('/compliance/documents/request', f)
+        : doc ? await patch(`/compliance/documents/${doc.id}`, f) : await post('/compliance/documents', f);
       const errors = files.length ? await uploadFiles(saved.id, files) : [];
       if (errors.length) toast(`Document saved, but some files were not uploaded: ${errors.join(' ')}`, 'bad');
-      else toast(doc ? 'Document updated.' : 'Document added.');
+      else toast(request ? 'Document requested.' : doc ? 'Document updated.' : 'Document added.');
       onDone();
     } catch (e) { setErr(e); setBusy(false); }
   };
   return (
-    <Modal title={doc ? 'Edit document' : 'Add document'} onClose={onClose}
-      footer={<><Button onClick={onClose}>Cancel</Button><Button kind="primary" icon="check" disabled={busy || !f.employeeId} onClick={save}>Save</Button></>}>
+    <Modal title={upload ? (doc ? `Upload ${doc.label}` : 'Upload document') : request ? 'Request document' : doc ? 'Edit document' : 'Add document'} onClose={onClose}
+      footer={<><Button onClick={onClose}>Cancel</Button><Button kind="primary" icon="check"
+        disabled={busy || (upload ? !files.length : !f.employeeId)} onClick={save}>
+        {upload ? 'Submit for review' : request ? 'Send request' : 'Save'}
+      </Button></>}>
       <div className="stack">
-        <Input as="select" label="Employee" value={f.employeeId} onChange={set('employeeId')} required>
+        {!upload && <Input as="select" label="Employee" value={f.employeeId} onChange={set('employeeId')} required disabled={fixed}>
           <option value="">Choose…</option>
           {doc && !(people ?? []).some((p) => p.id === doc.employee_id) && <option value={doc.employee_id}>{doc.employee_name}</option>}
-          {(people ?? []).map((p) => <option key={p.id} value={p.id}>{p.full_name} ({p.employee_code})</option>)}
-        </Input>
-        <div className="form-grid">
-          <Input as="select" label="Type" value={f.docType} onChange={set('docType')}>
+          {(people ?? []).filter((p) => !request || p.user_id).map((p) => <option key={p.id} value={p.id}>{p.full_name} ({p.employee_code})</option>)}
+        </Input>}
+        {!replacement && <div className="form-grid">
+          <Input as="select" label="Type" value={f.docType} onChange={set('docType')} disabled={fixed}>
             {Object.entries(types).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </Input>
           <Input label={f.docType === 'other' ? 'Name of the document' : 'Detail (optional)'} value={f.title} onChange={set('title')} maxLength={120}
             placeholder={f.docType === 'other' ? 'e.g. NTN certificate' : 'e.g. UAE residence visa'} />
-          <Input label="Document number" value={f.docNumber} onChange={set('docNumber')} maxLength={100} />
+          {!request && <><Input label="Document number" value={f.docNumber} onChange={set('docNumber')} maxLength={100} />
           <Input label="Issued on" type="date" value={f.issuedOn} onChange={set('issuedOn')} />
           <Input label="Expires on" type="date" value={f.expiresOn} onChange={set('expiresOn')} help="Leave empty if it never expires." />
-        </div>
-        <Input as="textarea" rows={2} label="Notes" value={f.notes} onChange={set('notes')} maxLength={1000} />
+          </>}
+        </div>}
+        {!replacement && <Input as="textarea" rows={2} label={request ? 'Instructions for the employee' : 'Notes'} value={f.notes} onChange={set('notes')} maxLength={1000} />}
+        {replacement && (doc.review_note || doc.notes) && <p>{doc.review_note || doc.notes}</p>}
         {room > 0 && (
-          <Input label={`Attach scan / PDF (up to ${room} ${room === 1 ? 'file' : 'files'}, ${MAX_FILE_MB} MB each)`} type="file" accept={ACCEPT} multiple
-            onChange={(e) => setFiles([...e.target.files].slice(0, room))} help="PDF, JPG, PNG or WEBP. You can also attach files later from the table." />
+          <Input label={`Scan or PDF (up to ${room} ${room === 1 ? 'file' : 'files'}, ${MAX_FILE_MB} MB each)`} type="file" accept={ACCEPT} multiple={room > 1}
+            onChange={(e) => setFiles([...e.target.files].slice(0, room))} help="PDF, JPG, PNG or WEBP." />
         )}
-        <p className="small muted" style={{ margin: 0 }}>The employee is reminded 30 days and 7 days before it expires, and on the day. HR gets the same list.</p>
         <ErrorBox error={err} />
+      </div>
+    </Modal>
+  );
+}
+
+function ReviewDocumentDialog({ doc, onClose, onDone }) {
+  const { toast } = useApp();
+  const [note, setNote] = useState('');
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const review = async (decision) => {
+    setBusy(true); setError(null);
+    try {
+      await post(`/compliance/documents/${doc.id}/review`, { decision, note, fileId: doc.files[0]?.id });
+      toast(decision === 'verified' ? 'Document verified.' : 'Changes requested.');
+      onDone();
+    } catch (e) { setError(e); setBusy(false); }
+  };
+  return (
+    <Modal title={`Review ${doc.label}`} onClose={onClose} footer={<>
+      <Button onClick={onClose}>Cancel</Button>
+      <Button disabled={busy || !note.trim()} onClick={() => review('changes_requested')}>Request changes</Button>
+      <Button kind="primary" disabled={busy} onClick={() => review('verified')}>Verify document</Button>
+    </>}>
+      <div className="stack">
+        <strong>{doc.employee_name}</strong>
+        <DocFiles doc={doc} />
+        <Input as="textarea" label="Note to the employee" value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000}
+          help="Required when requesting changes." />
+        <ErrorBox error={error} />
       </div>
     </Modal>
   );

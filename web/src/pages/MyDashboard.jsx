@@ -11,7 +11,7 @@ import { MyCompliance } from './Compliance.jsx';
 /** Policies to accept, my documents and trainings that need attention (hidden when there is nothing). */
 function MyComplianceCard() {
   const { data } = useLoad(() => get('/compliance/summary?scope=me'), []);
-  return data?.mine ? <MyCompliance mine={data.mine} compact /> : null;
+  return data?.mine ? <MyCompliance mine={data.mine} /> : null;
 }
 
 /** The next 7 days: the rota shift, Off, or the usual shift. */

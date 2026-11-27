@@ -3,6 +3,7 @@ import { AppProvider, useApp, useRoute } from './lib/app.jsx';
 import { track } from './lib/firebase.js';
 import Layout from './components/Layout.jsx';
 import { ConfirmProvider } from './components/confirm.jsx';
+import { ErrorBoundary } from './components/ErrorBoundary.jsx';
 import { Alert, Empty, Loading } from './components/ui.jsx';
 import Login from './pages/Login.jsx';
 import Signup from './pages/Signup.jsx';
@@ -66,7 +67,7 @@ function Routed() {
   const route = useRoute();
   useEffect(() => { if (session) track('page_view', { page_path: route.path, page_title: route.path }); }, [route.path, session]);
   if (booting) return <Loading />;
-  if (!session) {
+  if (!session || !session.user) {
     if (route.path === '/signup') return <Signup />;
     if (route.path === '/verify') return <Verify query={route.query} />;
     if (route.path === '/forgot') return <ForgotPassword />;
@@ -90,5 +91,13 @@ function Routed() {
 }
 
 export default function App() {
-  return <AppProvider><ConfirmProvider><Routed /></ConfirmProvider></AppProvider>;
+  return (
+    <ErrorBoundary>
+      <AppProvider>
+        <ConfirmProvider>
+          <Routed />
+        </ConfirmProvider>
+      </AppProvider>
+    </ErrorBoundary>
+  );
 }

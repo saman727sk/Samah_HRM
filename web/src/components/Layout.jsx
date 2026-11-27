@@ -34,7 +34,8 @@ function Notifications() {
     else if (n.event.startsWith('ticket_')) navigate(n.payload?.ticketId ? `/helpdesk?id=${n.payload.ticketId}` : '/helpdesk');
     else if (n.event === 'rota_changed') navigate('/');
     else if (n.event.startsWith('policy_')) navigate(n.payload?.policyId ? `/compliance?tab=policies&policy=${n.payload.policyId}` : '/compliance?tab=policies');
-    else if (n.event === 'document_expiring') navigate('/compliance?tab=documents');
+    else if (n.event === 'document_submitted') navigate('/compliance?tab=documents&status=review');
+    else if (n.event.startsWith('document_')) navigate('/compliance?tab=documents&scope=me');
     else if (n.event === 'training_expiring') navigate('/compliance?tab=trainings');
     else if (n.event === 'compliance_digest') navigate('/compliance');
     else if (n.event === 'task_blocked') navigate('/tasks?view=log&scope=team');
@@ -115,11 +116,11 @@ export default function Layout({ route, children }) {
   const payrollOn = has('payroll');
   const p = route.path;
   const dark = theme === 'dark' || (theme === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
-  const name = session.employee?.full_name ?? session.user.accessLevel;
+  const name = session?.employee?.full_name ?? session?.user?.accessLevel ?? session?.user?.email ?? 'User';
   // Who is signed in where: "HR admin · Acme" (the platform owner has no company).
-  const role = { super_admin: 'Super admin', hr_admin: 'HR admin', manager: 'Manager', employee: 'Employee' }[session.user.accessLevel] ?? '';
-  const place = session.tenant ? `${role} · ${session.tenant.name}` : `${role} · ${PRODUCT_NAME}`;
-  const initials = name.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
+  const role = { super_admin: 'Super admin', hr_admin: 'HR admin', manager: 'Manager', employee: 'Employee' }[session?.user?.accessLevel] ?? '';
+  const place = session?.tenant ? `${role} · ${session.tenant.name}` : `${role} · ${PRODUCT_NAME}`;
+  const initials = String(name || 'U').split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
 
   // Same pages and permissions as before; shown in the sidebar, grouped by who they are for: [section title, links].
   const blocked = session.subscription?.blocked;
