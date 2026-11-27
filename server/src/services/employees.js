@@ -262,7 +262,8 @@ export async function deleteEmployee(ctx, id) {
   const firebaseUid = await ctx.db.tx(async (db) => {
     await db.query(`select set_config('hrm.deleting_employee', $1, true)`, [id]);
     await db.query(`delete from salary_structure_lines where tenant_id = $1 and structure_id in (select id from salary_structures where tenant_id = $1 and employee_id = $2)`, [ctx.tenant.id, id]);
-    for (const table of ['salary_structures', 'employee_payment_details', 'employee_devices', 'wfh_overrides', 'leave_ledger', 'rota_entries']) {
+    for (const table of ['salary_structures', 'employee_payment_details', 'employee_devices', 'wfh_overrides', 'leave_ledger', 'rota_entries',
+      'compliance_documents', 'policy_acknowledgements', 'training_records']) {
       await db.query(`delete from ${table} where tenant_id = $1 and employee_id = $2`, [ctx.tenant.id, id]);
     }
     await db.query('update approval_tasks set approver_employee_id = null where tenant_id = $1 and approver_employee_id = $2', [ctx.tenant.id, id]);

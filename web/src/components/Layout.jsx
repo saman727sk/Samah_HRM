@@ -33,6 +33,10 @@ function Notifications() {
     if (n.event === 'payslip_ready') navigate('/payslips');
     else if (n.event.startsWith('ticket_')) navigate(n.payload?.ticketId ? `/helpdesk?id=${n.payload.ticketId}` : '/helpdesk');
     else if (n.event === 'rota_changed') navigate('/');
+    else if (n.event.startsWith('policy_')) navigate(n.payload?.policyId ? `/compliance?tab=policies&policy=${n.payload.policyId}` : '/compliance?tab=policies');
+    else if (n.event === 'document_expiring') navigate('/compliance?tab=documents');
+    else if (n.event === 'training_expiring') navigate('/compliance?tab=trainings');
+    else if (n.event === 'compliance_digest') navigate('/compliance');
     else if (n.event === 'task_blocked') navigate('/tasks?view=log&scope=team');
     else if (n.event.startsWith('task_')) navigate(n.payload?.taskId ? `/tasks?task=${n.payload.taskId}` : '/tasks');
     else if (n.event === 'tasks_today') navigate('/tasks');
@@ -135,6 +139,7 @@ export default function Layout({ route, children }) {
         ...(has('leave') || has('wfh') ? [['#/requests', 'send', t('nav.requests', 'Leave & WFH')]] : []),
         ...(has('tasks') ? [['#/tasks', 'tasks', t('nav.tasks', 'Daily tasks'), tasksDue]] : []),
         ...(payrollOn ? [['#/payslips', 'file', t('nav.payslips', 'Payslips')]] : []),
+        ...(has('compliance') ? [['#/compliance', 'shield', t('nav.compliance', 'Compliance')]] : []),
         ['#/helpdesk', 'chat', t('nav.helpdesk', 'Help desk'), helpOpen],
       ]],
       ...(isManager ? [[t('nav.team_section', 'Team'), [

@@ -405,7 +405,8 @@
       "selfie_verification": false,
       "overtime": false,
       "loans": false,
-      "tasks": true
+      "tasks": true,
+      "compliance": true
     },
     "employmentTypes": [
       {

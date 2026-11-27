@@ -6,6 +6,13 @@ import { PageHead } from '../components/Layout.jsx';
 import { CheckInCard, MonthCalendar } from '../components/attendance.jsx';
 import { Button, Card, Empty, ErrorBox, Loading, Stat, StatusBadge, useLoad } from '../components/ui.jsx';
 import { Due, Priority, TaskStatus } from './AssignedTasks.jsx';
+import { MyCompliance } from './Compliance.jsx';
+
+/** Policies to accept, my documents and trainings that need attention (hidden when there is nothing). */
+function MyComplianceCard() {
+  const { data } = useLoad(() => get('/compliance/summary?scope=me'), []);
+  return data?.mine ? <MyCompliance mine={data.mine} compact /> : null;
+}
 
 /** The next 7 days: the rota shift, Off, or the usual shift. */
 function MyRota() {
@@ -118,6 +125,7 @@ export default function MyDashboard() {
         {d.wfhQuota && <Stat icon="home" label={t('ui.wfh_left_week', 'WFH left this week')} value={`${d.wfhQuota.week.remaining}/${d.wfhQuota.week.max}`} sub={`${d.wfhQuota.month.remaining}/${d.wfhQuota.month.max} ${t('ui.this_month', 'this month')}`} />}
       </div>
       {has('tasks') && <MyTasks />}
+      {has('compliance') && <MyComplianceCard />}
       {has('attendance') && <MyRota />}
       <div className="grid cols-2">
         <Card title={monthLabel(month)} actions={<>

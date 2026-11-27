@@ -30,6 +30,7 @@ import rotaRoutes from './routes/rota.js';
 import helpdeskRoutes from './routes/helpdesk.js';
 import assignedTaskRoutes from './routes/assignedTasks.js';
 import accessRoutes from './routes/access.js';
+import complianceRoutes from './routes/compliance.js';
 import { logoOf } from '../services/company.js';
 import { accessState } from '../services/billing.js';
 import { logTransport } from '../services/notifications.js';
@@ -181,6 +182,7 @@ export function buildApp({ db, clock = systemClock(), jwtSecret = process.env.JW
   app.register(helpdeskRoutes, { prefix: '/api/helpdesk' });
   app.register(assignedTaskRoutes, { prefix: '/api/assigned-tasks' });
   app.register(accessRoutes, { prefix: '/api/access' });
+  app.register(complianceRoutes, { prefix: '/api/compliance' });
   return app;
 }
 

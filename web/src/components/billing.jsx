@@ -10,6 +10,7 @@ export const PAYMENT_METHODS = [['bank_transfer', 'Bank transfer'], ['cash', 'Ca
 export const MODULE_LABELS = {
   attendance: 'Attendance', wfh: 'Work from home', leave: 'Leave', payroll: 'Payroll', overtime: 'Overtime',
   loans: 'Loans & advances', auto_checkin: 'Auto check-in', selfie_verification: 'Selfie verification', tasks: 'Daily tasks',
+  compliance: 'Compliance',
 };
 export const MODULES = Object.keys(MODULE_LABELS);
 

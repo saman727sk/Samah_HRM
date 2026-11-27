@@ -35,12 +35,13 @@ import AdminBilling from './pages/admin/Billing.jsx';
 import PlatformSettings from './pages/admin/PlatformSettings.jsx';
 import Rota from './pages/Rota.jsx';
 import HelpDesk from './pages/HelpDesk.jsx';
+import Compliance from './pages/Compliance.jsx';
 
 const ROUTES = [
   ['/', MyDashboard], ['/attendance', Attendance], ['/requests', Requests], ['/tasks', Tasks],
   ['/team', Team, 'manager'], ['/approvals', Approvals, 'perm:team.approve'], ['/rota', Rota, 'perm:team.rota'],
   ['/team/features', TeamFeatures, 'perm:team.access'], ['/settings/access', TeamsAccess, 'hr'], ['/helpdesk', HelpDesk],
-  ['/payslips', Payslips],
+  ['/payslips', Payslips], ['/compliance', Compliance],
   ['/hr', HrDashboard, 'hr'], ['/employees', Employees, 'hr'], ['/payroll', Payroll, 'perm:payroll'], ['/salaries', Salaries, 'perm:payroll'],
   ['/settings/policies', Policies, 'hr'], ['/settings/lists', Lists, 'hr'], ['/settings/features', Features, 'hr'],
   ['/settings/transfer', Transfer, 'hr'], ['/settings/audit', Audit, 'hr'], ['/settings/company', CompanyProfile, 'hr'],

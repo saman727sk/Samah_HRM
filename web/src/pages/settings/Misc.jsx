@@ -16,6 +16,7 @@ const MODULE_HELP = {
   overtime: 'Overtime requests and payment.',
   loans: 'Loans and salary advances.',
   tasks: 'Daily tasks and work logs with files; blocked tasks alert the manager.',
+  compliance: 'Document expiry, policy acceptance, statutory deadlines and mandatory trainings.',
 };
 
 export function Features() {

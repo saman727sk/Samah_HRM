@@ -8,8 +8,25 @@ import { TodayBoard } from './Team.jsx';
 import { Button, Card, Empty, ErrorBox, Loading, Stat, StatusBadge, useLoad } from '../components/ui.jsx';
 import { ManualAttendanceModal } from '../components/ManualAttendance.jsx';
 
+/** Company compliance at a glance (when the module is on). */
+function ComplianceCard() {
+  const { t } = useApp();
+  const { data } = useLoad(() => get('/compliance/summary?scope=company'), []);
+  if (!data) return null;
+  return (
+    <Card title={t('nav.compliance', 'Compliance')} actions={<a className="btn sm" href="#/compliance">{t('ui.open', 'Open')}</a>}>
+      <div className="grid stats">
+        <Stat icon="alert" label="Documents expired" value={data.documents.expired} sub={`${data.documents.expiring} expiring in ${data.warnDays} days`} />
+        <Stat icon="file" label="Policy acceptances missing" value={data.policies.pending} sub={`${data.policies.people_pending} people`} />
+        <Stat icon="check" label="Trainings missing / expired" value={data.trainings.missing + data.trainings.expired} sub={`${data.trainings.expiring} expiring soon`} />
+        <Stat icon="calendar" label="Deadlines overdue" value={data.obligations.overdue} sub={`${data.obligations.due_soon} due in 14 days`} />
+      </div>
+    </Card>
+  );
+}
+
 export default function HrDashboard() {
-  const { t, toast, tz } = useApp();
+  const { t, toast, tz, session } = useApp();
   const [month, setMonth] = useState(monthOf(todayIn(tz)));
   const [manual, setManual] = useState(false);
   const { data, error, loading, reload } = useLoad(() => get(`/dashboard/hr${qs({ month })}`), [month]);
@@ -30,6 +47,7 @@ export default function HrDashboard() {
       {manual && <ManualAttendanceModal onClose={() => setManual(false)} onDone={reload} />}
 
       <Card title={`${t('ui.today', 'Today')} — ${fmtDay(d.today.date)}`}><TodayBoard board={d.today} /></Card>
+      {session.modules?.includes('compliance') && <ComplianceCard />}
 
       <div className="grid cols-2">
         <Card title={t('ui.attendance_by_dept', 'Attendance days by department')}>
